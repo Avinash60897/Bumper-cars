@@ -225,7 +225,7 @@ catch (error) {
 function createSimulator(T) {
 'use strict';
 const CFG = {
-  mapScale:1, roadDetail:1024, speedLimit:31.3, reverseLimit:4.0, // m/s (31.3 ≈ 70 mph)
+  mapScale:1.16, roadDetail:1024, speedLimit:31.3, reverseLimit:4.0, // m/s (31.3 ≈ 70 mph)
   fixedStep:1/120, maxDPR:1.75, shadowSize:2048, shadowRadius:72, fog:.00078,
   dens:1, startFuel:.86, parkTime:1.55, maxArticulation:Math.PI*68/180
 };
@@ -695,13 +695,71 @@ function makeSites(){
   for(let i=0;i<n;i++){
     const cityName=m.cities[i],seed=citySeed(cityName),r=rand(seed),identity=metroIdentity(cityName,m);
     const s=i===0?0:i===n-1?routeMain:routeMain*(i+(r()-.5)*.16)/(n-1);
-    const a=atS(s),flip=-laneSide,span=Math.round(890+r()*230+m.rank*37+(identity.major?78:0));
-    const number=(v,j)=>Math.round(v+(r()-.5)*j),mainX=number(30,18),outX=number(188,35),westX=number(-172,26),innerX=number(-332,27),farX=number(359,26),leftEdge=number(-503,28),rightEdge=number(497,31);
+    const a=atS(s),flip=-laneSide,span=Math.round(Math.min(935+r()*285+m.rank*41+(identity.major?96:0),Math.max(720,routeMain/Math.max(1,n-1)*.5-205)));
+    const number=(v,j)=>Math.round(v+(r()-.5)*j),mainX=number(30,18),outX=number(198,35),westX=number(-182,26),innerX=number(-348,27),farX=number(372,26),leftEdge=number(-568,32),rightEdge=number(552,33);
     const rampX=rightEdge+40,access=span+202,set=rampX+145+r()*45,p=roadSidePoint(s,-flip*set);
-    const columns=[{x:leftEdge,h:5.25,name:identity.residential},{x:innerX,h:6.75,name:identity.civic},{x:westX,h:5.8,name:identity.market},
-      {x:mainX,h:10.35,name:identity.boulevard,major:true},{x:outX,h:8.25,name:identity.logistics,major:true},{x:farX,h:6.25,name:identity.factory},{x:rightEdge,h:5.18,name:identity.edge}];
-    const rows=[[-1,'South Freight Parkway',8.5],[-.82,identity.lower,5.7],[-.61,identity.south,8.0],[-.43,identity.parkway,6.6],[-.24,identity.local,5.2],
-      [0,'Terminal Way',8], [0,'Central Exchange',8.5], [.27,identity.upper,5.3],[.44,identity.north,8.4],[.68,identity.rail,6.5],[.84,identity.warehouse,6.7],[1,'North Freight Parkway',8.5]].map(([p,name,h],j)=>({z:j===5?-125:j===6?125:Math.round(p*span),name,h,major:h>=8}));
+    // Every metro keeps the same six anchors so freight routing, signals and districts stay
+    // legible, but the count and spacing of the local streets between them are drawn from the
+    // city seed. Two cities never repeat the same block rhythm, widths or street count.
+    const stretch=r(),laneSalt=seed%997;
+    const anchorX=[leftEdge,innerX,westX,mainX,outX,farX,rightEdge];
+    const anchorNames=[identity.residential,identity.civic,identity.market,identity.boulevard,identity.logistics,identity.factory,identity.edge];
+    const anchorMajor=[false,false,false,true,true,false,false],anchorH=[5.25,6.75,5.8,10.35,8.25,6.25,5.18];
+    const extraBands=[[0,1,1+(stretch<.42?1:0)],[1,2,stretch>.63?1:0],[2,3,stretch<.30?1:0],[4,5,stretch>.46?1:0],[5,6,stretch<.74?1:0]];
+    const columns=[],colRef={};
+    const pushCol=(x,name,h,major,key)=>{const o={x:Math.round(x),h,name,major};columns.push(o);if(key)colRef[key]=o;};
+    for(let b=0;b<anchorX.length;b++){
+      pushCol(anchorX[b],anchorNames[b],anchorH[b],anchorMajor[b],['residential','civic','market','main','out','far','edge'][b]);
+      const band=extraBands.find(v=>v[0]===b&&v[2]>0);
+      if(band)for(let e=0;e<band[2];e++){
+        const gap=anchorX[b+1]-anchorX[b],f=(e+1)/(band[2]+1);
+        pushCol(anchorX[b]+gap*f+(r()-.5)*gap*.15,identity.local+' '+(e+1+laneSalt%3),4.6+r()*1.25,false);
+      }
+    }
+    // Row anchors: the freight-depot couplet at ±125 m, the two parkways on the belt and the
+    // named district streets in between; infill avenues are injected at uneven spacings.
+    const rowDefs=[[-1,'South Freight Parkway',8.5],[-.82,identity.lower,5.7],[-.61,identity.south,8.0],[-.43,identity.parkway,6.6],[-.24,identity.local,5.2],
+      [0,'Terminal Way',8,-125],[0,'Central Exchange',8.5,125],[.27,identity.upper,5.3],[.44,identity.north,8.4],[.68,identity.rail,6.5],[.84,identity.warehouse,6.7],[1,'North Freight Parkway',8.5]];
+    const rowSalt=seed%13,extraRowCount=3+rowSalt%3,bandPool=[[0,1],[1,2],[2,3],[3,4],[4,5],[6,7],[7,8],[8,9],[9,10],[10,11]];
+    const picked=[];
+    for(let k=0;k<extraRowCount;k++){
+      const band=bandPool[(k*3+rowSalt+k*k)%bandPool.length];
+      if(picked.some(v=>v===band))continue;picked.push(band);
+    }
+    const rowRefs={},rows=[];
+    const pushRow=(def,key)=>{const o={p:def[0],name:def[1],h:def[2],fixed:def[3]};rows.push(o);if(key)rowRefs[key]=o;};
+    let di=0;
+    for(let j=0;j<rowDefs.length;j++){
+      pushRow(rowDefs[j],['parkS','lower','south','parkway','local','depS','depN','upper','north','rail','ware','parkN'][j]);
+      const band=picked.find(v=>v[0]===j);
+      if(band){
+        const f=.38+((rowSalt*(di+2))%53)/100;
+        const prev=rowDefs[j],next=rowDefs[j+1];
+        const pz=prev[3]!==undefined?prev[3]:prev[0]*span,nz=next[3]!==undefined?next[3]:next[0]*span;
+        const o={p:0,name:identity.market+' Link '+(1+di+rowSalt%4),h:4.55+(di+rowSalt)%3*.31,fixed:Math.round(mix(pz,nz,f))};
+        rows.push(o);di++;
+      }
+    }
+    for(const o of rows){if(o.fixed!==undefined)o.z=o.fixed;else o.z=Math.round(o.p*span);o.major=o.h>=8;delete o.fixed;delete o.p;}
+    const rowIdx=nameKey=>rows.indexOf(rowRefs[nameKey]);
+    // Grade-separated city flyover: a diagonal elevated connector from one district street
+    // to another, crossing the inner boulevard at a clean 7.4 m. Infill lanes that would run
+    // beneath the low ramp shoulders are removed so nothing intersects the structure.
+    let fly=null;
+    if(r()<.74){
+      const pair=r()>.5?['upper','north']:['north','rail'];
+      const rowA=rowRefs[pair[0]],rowB=rowRefs[pair[1]];
+      const lo=Math.min(rowA.z,rowB.z),hi=Math.max(rowA.z,rowB.z);
+      for(let j=rows.length-1;j>=0;j--){const o=rows[j];if(!o.major&&o.z>lo+10&&o.z<hi-10)rows.splice(j,1);}
+      const tCross=(mainX-westX)/(outX-westX),zm=Math.round(mix(rowA.z,rowB.z,tCross));
+      fly={x0:westX,z0:rowA.z,x1:outX,z1:rowB.z,zm,half:5.9,deck:7.4};
+    }
+    a.rz={parkS:rowIdx('parkS'),south:rowIdx('south'),parkway:rowIdx('parkway'),depS:rowIdx('depS'),depN:rowIdx('depN'),upper:rowIdx('upper'),north:rowIdx('north'),rail:rowIdx('rail'),ware:rowIdx('ware')};
+    a.ix={west0:columns.indexOf(colRef.residential),inner:columns.indexOf(colRef.civic),west:columns.indexOf(colRef.market),main:columns.indexOf(colRef.main),out:columns.indexOf(colRef.out),far:columns.indexOf(colRef.far),edge:columns.indexOf(colRef.edge)};
+    a.fly=fly;
+    // Metropolitan population: named metros anchor above one hundred thousand, every
+    // freight centre clears the fifty-thousand mark of a developed city.
+    a.pop=Math.round(((identity.major?260+seed%340:64+seed%180)*(i===0||i===n-1?1.7:1))*1000);
     const shoulder=37,x0=leftEdge-shoulder,x1=rightEdge+31,z0=-span-34,z1=span+34;
     const bound=world({...a,...p,flip},(x0+x1)*.5,(z0+z1)*.5);
     const boundX=Math.abs(a.fz)*(x1-x0)*.5+Math.abs(a.fx)*(z1-z0)*.5, boundZ=Math.abs(a.fx)*(x1-x0)*.5+Math.abs(a.fz)*(z1-z0)*.5;
@@ -727,7 +785,7 @@ function metroStreet(a,x,z){
   return road;
 }
 function buildTownRoads(a){
-  const w=(x,z,y=0)=>world(a,x,z,y),rows=a.rows,cols=a.columns,edge=a.rampX;
+  const w=(x,z,y=0)=>world(a,x,z,y),rows=a.rows,cols=a.columns,edge=a.rampX,ix=a.ix,rz=a.rz;
   const line=(name,kind,x,z,x1,z1,h,extra={})=>addRoad(name,kind,compilePath(interpolateLine(w(x,z),w(x1,z1),15)),h,{town:a,...extra});
   function link(s,z,dir){
     const a0=atS(s),b={x:a0.x+a0.fx*dir*101,y:a0.y,z:a0.z+a0.fz*dir*101},d=w(edge,z),c=w(edge+102,z);
@@ -740,19 +798,27 @@ function buildTownRoads(a){
     const ramp=j===0||j===rows.length-1,x=ramp?edge:cols.at(-1).x;
     r.road=line(r.name,r.major?'avenue':'street',cols[0].x,r.z,x,r.z,r.h,{axis:'x',street:r});
   }
-  a.main=cols[3].road;a.sideEast=cols[4].road;a.sideWest=cols[2].road;
-  a.driveSouth=line('Freight entrance','access',a.bx,rows[5].z,a.bx,-51.5,7.9,{axis:'z'});
-  a.driveNorth=line('Freight exit','access',a.bx,66.5,a.bx,rows[6].z,7.9,{axis:'z'});
+  a.main=cols[ix.main].road;a.sideEast=cols[ix.out].road;a.sideWest=cols[ix.west].road;
+  a.driveSouth=line('Freight entrance','access',a.bx,rows[rz.depS].z,a.bx,-51.5,7.9,{axis:'z'});
+  a.driveNorth=line('Freight exit','access',a.bx,66.5,a.bx,rows[rz.depN].z,7.9,{axis:'z'});
   a.center=world(a,a.mainX,0,1.5);
   for(const [i,c] of cols.entries())for(const [j,r] of rows.entries()){
     const x=c.x,z=r.z;
-    if(c.major&&(r.major||j===3||j===9)||r.major&&i===2&&j>0&&j<rows.length-1){
+    if(c.major&&(r.major||r===rows[rz.parkway]||r===rows[rz.rail])||r.major&&c===cols[ix.west]&&j>0&&j<rows.length-1){
       a.signals.push({a,x,z,col:c,row:r,offset:mod(j*3.3+i*7.1+a.seed%38,38),state:-1});
     }
   }
+  // Diagonal elevated connector over the inner boulevard, ramps touching down on two
+  // real district streets. Only the elevated span gets deck-edge barriers and piers.
+  if(a.fly){
+    const f=a.fly,yc=a.y+f.deck/.75;
+    a.flyRoad=addRoad('Metro flyover','avenue',compilePath(bezier(
+      w(f.x0,f.z0),{...w(f.x0+(f.x1-f.x0)*.30,f.z0+(f.z1-f.z0)*.30),y:yc},
+      {...w(f.x1-(f.x1-f.x0)*.30,f.z1-(f.z1-f.z0)*.30),y:yc},w(f.x1,f.z1),44)),()=>f.half,{elevated:true});
+  }
 }
 function makeUrbanRoute(a,type,push){
-  const {rows:r,span,bx,mainX,outX,rampX,cityName}=a,re=(a.seed%3===1||type==='start'?a.farX:outX),rn=r[8+(a.seed%3===2&&type!=='start'?1:0)],rs=r[2+(a.seed%4===0?1:0)],city=type!=='start';
+  const {rows:r,span,bx,mainX,outX,rampX,cityName}=a,re=(a.seed%3===1||type==='start'?a.farX:outX),rn=r[a.rz[a.seed%3===2&&type!=='start'?'rail':'north']],rs=r[a.rz[a.seed%4===0?'parkway':'south']],city=type!=='start';
   // Segment names are attached to the destination node; lane x/z stays in the right
   // lane of the local grid in either traffic system (the whole frame is mirrored).
   const ks=[],W=(x,z,label,phase='city',lane=1.77)=>ks.push({x,z,label,phase,lane});
@@ -760,13 +826,13 @@ function makeUrbanRoute(a,type,push){
     W(rampX,-span,'Enter '+cityName);W(re,-span,'Follow '+r[0].name);W(re,rs.z,'Continue through '+a.identity.southIndustry);
     W(mainX,rs.z,'Turn onto '+rs.name);
     if(type==='finish'){
-      W(mainX,r[5].z,'Follow '+a.identity.boulevard);W(bx,r[5].z,'Turn toward Central Freight','entry');
+      W(mainX,r[a.rz.depS].z,'Follow '+a.identity.boulevard);W(bx,r[a.rz.depS].z,'Turn toward Central Freight','entry');
       W(bx,a.bz+4.55,'Park in bay '+a.no,'park',0);
     }else W(mainX,0,a.identity.core+' · '+cityName);
   }else{
-    W(bx,a.bz+4.55,'Exit '+cityName+' freight hub','exit',0);W(bx,r[6].z,'Exit '+cityName+' freight hub','exit',0);
-    const c=a.columns[1];
-    W(c.x,r[6].z,'Cross '+a.identity.market+' on '+r[6].name);
+    W(bx,a.bz+4.55,'Exit '+cityName+' freight hub','exit',0);W(bx,r[a.rz.depN].z,'Exit '+cityName+' freight hub','exit',0);
+    const c=a.columns[a.ix.inner];
+    W(c.x,r[a.rz.depN].z,'Cross '+a.identity.market+' on '+r[a.rz.depN].name);
     W(c.x,rn.z,'Continue through '+a.identity.residential);
   }
   if(type!=='finish'){
@@ -860,7 +926,7 @@ function addRoad(name,kind,path,half,extra={}){
   for(let i=0;i<road.pts.length-1;i++){
     const a=road.pts[i],b=road.pts[i+1];road.minX=Math.min(road.minX,a.x,b.x);road.maxX=Math.max(road.maxX,a.x,b.x);road.minZ=Math.min(road.minZ,a.z,b.z);road.maxZ=Math.max(road.maxZ,a.z,b.z);
     const pad=Math.max(road.half(a.s),road.half(b.s))+road.shoulder+35;
-    const dx=b.x-a.x,dz=b.z-a.z,d2=dx*dx+dz*dz,seg={a,b,dx,dz,d2,road,half:road.half((a.s+b.s)*.5),elevated:kind==='rural'&&openDeck((a.s+b.s)*.5)};
+    const dx=b.x-a.x,dz=b.z-a.z,d2=dx*dx+dz*dz,seg={a,b,dx,dz,d2,road,half:road.half((a.s+b.s)*.5),elevated:kind==='rural'&&openDeck((a.s+b.s)*.5)||extra.elevated===true};
     for(let gx=Math.floor((Math.min(a.x,b.x)-pad)/CELL);gx<=Math.floor((Math.max(a.x,b.x)+pad)/CELL);gx++)for(let gz=Math.floor((Math.min(a.z,b.z)-pad)/CELL);gz<=Math.floor((Math.max(a.z,b.z)+pad)/CELL);gz++){
       const key=gx+','+gz;if(!surfaceGrid.has(key))surfaceGrid.set(key,[]);surfaceGrid.get(key).push(seg);
     }
@@ -872,6 +938,8 @@ function prepareRoadNetwork(){
   buildSpline();makeSites();layoutInfrastructure();
   ruralRoad=addRoad('Freight corridor','rural',ruralRoad,mainHalf);
   for(const a of sites)buildTownRoads(a);
+  buildFlyovers();
+  makeOutposts();
   // The lower road is fully drivable. Feeder lanes reconnect it to the high road at both ends.
   const f=flyover;f.flip=1;
   const lower=(x,z,y=0)=>world(f,x,z,y),under=addRoad('Underpass','street',compilePath(interpolateLine(lower(-116,0),lower(116,0))),4.55);
@@ -880,6 +948,123 @@ function prepareRoadNetwork(){
     addRoad('Frontage road','collector',compilePath(bezier(a,b,c,d,36)),4.6,{join:s});
   }
   buildRoutePlan();
+}
+// Grade-separated city flyovers: a raised connector crosses the inner boulevard, with
+// concrete barriers along the deck edges, piers clear of the street grid, and the blocks
+// beneath it kept as open ground so nothing intersects the structure.
+function buildFlyovers(){
+  const pierMat=std(0x938e84,{...concreteData,roughness:.96}),capMat=std(0x3f4c4e),railMat=railSteel();
+  for(const a of sites){
+    const f=a.fly;if(!f||!a.flyRoad)continue;
+    const road=a.flyRoad,section=new T.Group();worldRoot.add(section);
+    const samples=[];
+    for(let s=7;s<road.len-7;s+=5.2){const p=samplePath(road,s);if(p.y>a.y+1.30)samples.push(p);}
+    if(!samples.length)continue;
+    // Solid deck slab so the structure reads from below, mirroring the corridor flyover.
+    const chain=[];for(let s=4;s<road.len-4;s+=4.2)chain.push(samplePath(road,s));
+    const dp=[],dix=[],duv=[];
+    for(const [j,ca] of chain.entries()){
+      const wd=f.half+1.04;
+      for(const [d,y] of [[-wd,.02],[-wd,-.95],[wd,-.95],[wd,.02]]){dp.push(ca.x+ca.fz*d,ca.y+y,ca.z-ca.fx*d);duv.push(d/6,ca.s/6);}
+      if(j)for(let q2=0;q2<3;q2++){const v2=(j-1)*4+q2,b2=v2+4;dix.push(v2,v2+1,b2,v2+1,b2+1,b2);}
+    }
+    const slab=pierMat.clone();slab.side=T.DoubleSide;
+    obj(section,meshGeom(dp,dix,duv),slab,0,0,0);
+    for(const side of [-1,1]){
+      let prior=null;
+      for(let k=0;k<samples.length;k++){
+        const p=samples[k],d=side*(f.half+.16),x=p.x+p.fz*d,z=p.z-p.fx*d;
+        if(prior){
+          beam(section,pierMat,[prior.x,p.y+.34,prior.z],[x,p.y+.34,z],.15);
+          beam(section,railMat,[prior.x,p.y+.88,prior.z],[x,p.y+.88,z],.042);
+          if(k%2===0&&p.y>a.y+2.6)colliders.push({x:(prior.x+x)*.5,z:(prior.z+z)*.5,y:p.y-.30,hx:.17,hz:Math.hypot(x-prior.x,z-prior.z)*.5+.06,yaw:Math.atan2(x-prior.x,z-prior.z),h:1.32,deckEdge:true,label:'Flyover barrier'});
+        }
+        prior={x,z};
+      }
+    }
+    for(let k=4;k<samples.length;k+=9){
+      const p=samples[k];
+      if(!clearance(p.x,p.z,1.35))continue;
+      const gy=Math.min(groundHeight(p.x,p.z),a.y)-.32,h=p.y-1.05-gy;if(h<.85)continue;
+      const v=box(section,pierMat,p.x,gy+h*.5,p.z,1.14,h,1.86);v.rotation.y=p.yaw;
+      box(section,capMat,p.x,p.y-1.08,p.z,1.44,.25,2.14).rotation.y=p.yaw;
+      colliders.push({x:p.x,z:p.z,y:gy,hx:.59,hz:.95,yaw:p.yaw,h,label:'Flyover pier',underDeck:p.y-1.05});
+    }
+    bake(section);
+  }
+}
+// Roadside hamlets keep the map alive between the metros: a parallel lane, a cluster of
+// houses and barns, fences, trees and the occasional water tower. Fully drivable streets.
+function makeOutposts(){
+  const wallMat=std(0xcfc0a0,{roughness:.93,envMapIntensity:.26}),roofMat2=std(0x7c5340,{roughness:.86}),
+    barnMat=std(0x9a5b45,{roughness:.88}),grassMat=std(0x6e8352,{roughness:1,envMapIntensity:.24}),dirtMat=std(0x9b8a6b,{roughness:1,envMapIntensity:.2}),
+    tankMat=std(0xb9b4a4,{roughness:.72,metalness:.25});
+  const r=rand(worldMeta.seed+7701);
+  function house(parent,x,y,z,yaw,w,d,h,wall,roof){
+    const g=new T.Group();parent.add(g);g.position.set(x,y,z);g.rotation.y=yaw;
+    box(g,wall,0,h*.5,0,w,h,d);
+    const roofBox=box(g,roof,0,h+d*.27,0,w*1.05,d*.30,d*.80);roofBox.rotation.x=PI/4;
+    box(g,dark,0,h*.42,d*.51,.94,h*.62,.07);
+    box(g,glassBlue,w*.30,h*.60,d*.51,.72,.62,.05);
+    colliders.push({x,z,y,yaw,hx:w*.55,hz:d*.55,h:h+1.2,label:'House'});
+    return g;
+  }
+  const spots=[];
+  for(let i=0;i<sites.length-1;i++){
+    const a=sites[i],b=sites[i+1];
+    if(b.inS-a.outS>680)spots.push([a.outS+280,b.inS-240]);
+  }
+  spots.push([sites.at(-1).outS+540,sites.at(-1).outS+loopLength-540]);
+  for(const [s0,s1] of spots){
+    const want=1+(r()<.55?1:0);
+    for(let k=0;k<want;k++){
+      const sCenter=mix(s0,s1,r()),side=r()<.5?-1:1,dist=mainHalf(sCenter)+62+r()*96;
+      const base=roadSidePoint(sCenter,side*dist);
+      if(waterDistance(base.x,base.z)<12)continue;
+      const g=new T.Group();worldRoot.add(g);
+      const yaw=base.yaw,laneLen=118+r()*54;
+      const pts=[];for(let t=-laneLen;t<=laneLen;t+=16){const p=roadSidePoint(sCenter+t,side*dist);pts.push({x:p.x,y:p.y,z:p.z});}
+      const lane=addRoad('Hamlet street','street',compilePath(pts),3.25,{});
+      // Flattened yard so the lane and the houses share one readable ground plane.
+      for(let t=-laneLen-14;t<=laneLen+14;t+=13){
+        const p=roadSidePoint(sCenter+t,side*(dist+9));
+        if(waterDistance(p.x,p.z)<9)continue;
+        const patch=groundPlane(g,grassMat,p.x,groundHeight(p.x,p.z)+.02,p.z,17,26);patch.rotation.y=yaw;
+      }
+      const homes=[];
+      for(let t=-laneLen+9;t<laneLen-9;t+=15.5+r()*9){
+        const p=roadSidePoint(sCenter+t,side*dist),hs=side>0?1:-1,off=3.25+3.9+r()*1.7;
+        const hx=p.x+p.fz*off*hs,hz=p.z-p.fx*off*hs;
+        if(waterDistance(hx,hz)<7||clearance(hx,hz,.7)===false)continue;
+        const gy=groundHeight(hx,hz);if(Math.abs(gy-p.y)>3.2)continue;
+        const w=6.4+r()*3.4,d=5.6+r()*2.6,h=2.9+r()*1.5,yawH=yaw+(r()<.24?PI/2:0);
+        house(g,hx,gy+.012,hz,yawH,w,d,h,r()<.2?barnMat:wallMat,roofMat2);
+        homes.push([hx,hz]);
+        if(r()<.30){
+          const fx=hx+p.fz*(off+5.4)*hs,fz=hz-p.fx*(off+5.4)*hs,fy=groundHeight(fx,fz);
+          const tr=new T.Group();g.add(tr);tr.position.set(fx,fy,fz);
+          cyl(tr,woodPole,0,1.35,0,.13,2.7);const cr=obj(tr,geom.sphere,ecoMat,0,2.62,0);cr.scale.set(1.5,1.7,1.5);
+        }
+      }
+      if(homes.length<3){lane.half=()=>3.25;continue;}
+      // Fences and a water tower dress the cluster; a dirt spur reaches the back lots.
+      for(let j=0;j<homes.length-1;j++){
+        const [ax,az]=homes[j],[bx,bz]=homes[j+1],len=Math.hypot(bx-ax,bz-az);
+        for(let t=3;t<len-2;t+=2.6){
+          const f=t/len,fx=mix(ax,bx,f)+ (bz-az)/len*.5,fz=mix(az,bz,f)-(bx-ax)/len*.5,fy=groundHeight(fx,fz);
+          const post=box(g,woodPole,fx,fy+.55,fz,.10,1.10,.10);post.rotation.y=0;
+        }
+      }
+      if(r()<.62){
+        const p=roadSidePoint(sCenter+laneLen*.66,side*(dist+11)),gy=groundHeight(p.x,p.z);
+        const tower=new T.Group();g.add(tower);tower.position.set(p.x,gy,p.z);tower.rotation.y=yaw;
+        for(const [dx,dz] of [[-1.05,-1.05],[1.05,-1.05],[-1.05,1.05],[1.05,1.05]])beam(tower,tankMat,[dx,0,dz],[dx*.55,5.1,dz*.55],.10);
+        cyl(tower,tankMat,0,5.9,0,1.85,2.5);cyl(tower,roofMat2,0,7.3,0,1.95,.5);
+        colliders.push({x:p.x,z:p.z,y:gy,yaw,hx:1.35,hz:1.35,h:7.4,label:'Water tower'});
+      }
+      bake(g);
+    }
+  }
 }
 function roadList(x,z){return surfaceGrid.get(Math.floor(x/CELL)+','+Math.floor(z/CELL));}
 function projectSeg(seg,x,z){const a=seg.a;return clamp(((x-a.x)*seg.dx+(z-a.z)*seg.dz)/seg.d2,0,1);}
@@ -1399,15 +1584,15 @@ function scatter(){
       colliders.push({x,z,y,yaw,hx:half,hz:type===1?sz*.86:half,h:type===1?sy*.93:Math.max(2.0,sy*4),label:type===1?'Boulder':species==='cactus'?'Cactus':'Roadside tree'});
     }
   }
-  const batchBounds=worldMeta.road.depth*1.40,spread=worldMeta.road.width*2;
-  for(let i=0;i<nn;i+=4){const a=nodes[i];for(let s of [-1,1])for(let j=0;j<(kindIsDense()?6:5)*CFG.dens;j++){
-    const d=mainHalf(a.s)+2.0+Math.pow(r(),1.90)*(kindIsDense()?91:72),jt=(r()-.5)*13,x=a.x+a.fz*d*s+a.fx*jt,z=a.z-a.fx*d*s+a.fz*jt,q=r();
+  const batchBounds=worldMeta.road.depth*1.62,spread=worldMeta.road.width*2;
+  for(let i=0;i<nn;i+=4){const a=nodes[i];for(let s of [-1,1])for(let j=0;j<(kindIsDense()?7:6)*CFG.dens;j++){
+    const d=mainHalf(a.s)+2.0+Math.pow(r(),1.90)*(kindIsDense()?104:86),jt=(r()-.5)*13,x=a.x+a.fz*d*s+a.fx*jt,z=a.z-a.fx*d*s+a.fz*jt,q=r();
     const type=q<major*(.57+.71*noise(x*.029,z*.029))&&d>12?4+(q<major*.34?0:1):q<.56?2:q<.76?3:q<.89?0:1;
     const k=type<=1?.10+Math.pow(r(),1.7)*(type===1?1.96:.69):type>=4?arid?.55+r()*.8:.55+r()*1.02:.40+r()*.97;
     put(type,x,z,k*(.78+r()*.49),k*(.70+r()*.48),k*(.78+r()*.49),r()*TAU);
   }}
-  for(let i=0;i<(kindIsDense()?3750:2680)*CFG.dens;i++){
-    const x=-688+r()*(spread+1420),z=-batchBounds+r()*batchBounds*2,cluster=noise(x*.017+scenerySalt,z*.017),q=r();
+  for(let i=0;i<(kindIsDense()?4400:3300)*CFG.dens;i++){
+    const x=-1180+r()*(spread+2020),z=-batchBounds+r()*batchBounds*2,cluster=noise(x*.017+scenerySalt,z*.017),q=r();
     if(q>cluster+.10)continue;const type=q<.08?1:q<major+.11?4:q<major+.24?5:q<.52?2:3;
     const k=type<2?.41+r()*1.42:type>=4?.60+r()*1.13:.51+r()*1.04;
     put(type,x,z,k,k*(.74+r()*.46),k,r()*TAU);
@@ -2236,11 +2421,10 @@ const carTail=std(0xb45137,{emissive:0xc62717,emissiveIntensity:.34,roughness:.6
 // Active vehicles: city cars, delivery vans, buses and rigid freight trucks. Paths stick
 // to the grid, and junction timing, queues, the articulated player rig and rail gates
 // influence their actual speed (not just the animation of their brake lights).
-const metroTrafficCap=262,trafficNear=new Map(),trafficCell=28;
+const metroTrafficCap=560,trafficNear=new Map(),trafficCell=28;
 const trafficFrame={},trafficPreview={},trafficStop={},trafficOffsets=[-1,0,1],trafficStyles=[],vehicleOBB={},rigTrafficA={},rigTrafficB={},trafficAxis={};
 let trafficClock=0;
-function makeTraffic(){
-  const paintColors=[0x9aada7,0xa15d49,0x556b78,0xccc3a9,0x4f5555,0x6b8c89,0xb69a5b,0xc5cec8,0x54747b,0x54777b,0xa1afb2,0xacc8af,0x806b55,0xaba196];
+function makeTraffic(){  const paintColors=[0x9aada7,0xa15d49,0x556b78,0xccc3a9,0x4f5555,0x6b8c89,0xb69a5b,0xc5cec8,0x54747b,0x54777b,0xa1afb2,0xacc8af,0x806b55,0xaba196];
   const trafficBrake=std(0xda664b,{roughness:.58,emissive:0xe33117,emissiveIntensity:.97}),t=std(0x353b3e,{roughness:.88}),metal=std(0x9da3a3,{roughness:.52,metalness:.25}),boxWhite=std(0xaeb6b1,{roughness:.83});
   for(const [i,color] of paintColors.entries()){
     const root=new T.Group(),paint=std(color,{metalness:.22,roughness:.6}),type=i===9||i===10?'van':i===11?'bus':i===12?'freight':i===3||i===13?'pickup':'car';
@@ -2283,11 +2467,40 @@ function makeTraffic(){
     }
     bake(root);keepShared(...root.children.flatMap(c=>[c.material,c.geometry]));trafficStyles.push({root,l,w,h,type});
   }
-  const palette=[0,1,2,4,5,7,9,3,6,0,8,10,2,4,11,8,13,6,10,5,1,12,0,7,2,13,4,5,11,3,9,12,8,7,3,10,1,5,4,13,0,6];
+  // Compact hatchback and a motorcycle round out the fleet so dense districts read as
+  // real mixed traffic rather than a convoy of the same sedan.
+  {
+    const root=new T.Group(),paint=std(0xc9c4b2,{metalness:.24,roughness:.58}),opt={cast:false,receive:true},w=1.66,l=3.92,h=1.5,wheel=.305;
+    box(root,t,0,wheel*.89,0,w*.88,.26,l*.93,opt);
+    rounded(root,paint,0,.64,-.06,w,.66,l-.20,.13,opt);
+    rounded(root,carGlass,0,1.06,.20,w*.86,.42,2.02,.11,opt);
+    rounded(root,paint,0,1.31,.24,w*.80,.10,1.60,.05,opt);
+    box(root,metal,0,.55,l*.5,w*.91,.115,.085,opt);box(root,metal,0,.55,-l*.5,w*.92,.10,.082,opt);
+    for(const d of [-1,1]){
+      box(root,carLights,d*w*.34,.70,l*.5+.05,.27,.13,.04,opt);box(root,carTail,d*w*.36,.68,-l*.5-.03,.24,.13,.04,opt);
+      for(const z of [l*.30,-l*.31]){const a=cyl(root,t,d*w*.45,wheel,z,wheel,w*.14,opt);a.rotation.z=PI/2;const b=cyl(root,metal,d*w*.51,wheel,z,wheel*.55,.026,opt);b.rotation.z=PI/2;}
+    }
+    bake(root);keepShared(...root.children.flatMap(c=>[c.material,c.geometry]));trafficStyles.push({root,l,w,h,type:'car'});
+  }
+  {
+    const root=new T.Group(),paint=std(0x9c3d33,{metalness:.35,roughness:.42}),opt={cast:false,receive:true},w=.76,l=2.18,wheel=.315;
+    box(root,t,0,wheel*.9,0,.15,.10,l*.84,opt);
+    for(const z of [l*.42,-l*.42])for(const d of [-1,1]){
+      const a=cyl(root,t,d*.03,wheel,z,wheel,.085,opt);a.rotation.z=PI/2;const b=cyl(root,metal,d*.05,wheel,z,wheel*.5,.02,opt);b.rotation.z=PI/2;
+    }
+    box(root,paint,0,.60,l*.14,.19,.44,.80,opt);
+    box(root,t,0,.84,-l*.28,.30,.56,.28,opt);
+    box(root,dark,0,1.14,-l*.24,.25,.29,.23,opt);
+    box(root,paint,0,.70,-l*.40,.42,.07,.60,opt);
+    box(root,carGlass,0,1.04,l*.32,.38,.27,.05,opt);
+    box(root,carLights,0,.50,l*.5+.02,.23,.10,.04,opt);box(root,carTail,0,.48,-l*.5-.02,.17,.09,.04,opt);
+    bake(root);keepShared(...root.children.flatMap(c=>[c.material,c.geometry]));trafficStyles.push({root,l,w,h:1.72,type:'bike'});
+  }
+  const palette=[0,1,2,4,5,7,9,3,6,0,8,10,2,4,11,8,13,6,10,5,1,12,0,7,2,13,4,5,11,3,9,12,8,7,3,10,1,5,4,13,0,6,14,2,15,7,1,14,5,15,9,3,14,6,15,0,4,14,10,15,8,2,14,5,15,3,12,14,1,15,7,4,14,6,15,9,2,14,0,15,5,10,14,3,15,1,8,14,7,15,4,6,14,2,15,11,5,14,9,15,3];
   for(let i=0;i<metroTrafficCap;i++){
     const {root,l,w,h,type}=trafficStyles[palette[i%palette.length]],p=root.clone();p.visible=false;scene.add(p);
     const lamp=box(p,trafficBrake,0,type==='bus'?1.1:.96,-l*.5-.061,w*.73,.059,.028,{cast:false,receive:false});lamp.visible=false;
-    traffic.push({p,lamp,s:0,direction:1,speed:20,ord:i,l,w,x:1e8,y:0,z:1e8,yaw:0,v:0,kick:0,sideVelocity:0,yawKick:0,impactUntil:0,active:false,dynamic:true,isVehicle:true,h,hx:w*.49,hz:l*.499,label:type==='bus'?'City bus':type==='freight'?'Delivery truck':type==='van'?'Delivery van':type==='pickup'?'Pickup truck':'City traffic'});
+    traffic.push({p,lamp,s:0,direction:1,speed:20,ord:i,l,w,x:1e8,y:0,z:1e8,yaw:0,v:0,kick:0,sideVelocity:0,yawKick:0,impactUntil:0,active:false,dynamic:true,isVehicle:true,h,hx:w*.49,hz:l*.499,label:type==='bus'?'City bus':type==='freight'?'Delivery truck':type==='van'?'Delivery van':type==='pickup'?'Pickup truck':type==='bike'?'Motorcycle':'City traffic'});
   }
 }
 function trafficRing(a,c1,c2,r1,r2){
@@ -2300,7 +2513,7 @@ function trafficRing(a,c1,c2,r1,r2){
   return compilePath(q);
 }
 function placeTraffic(){
-  const q=rand(worldMeta.seed+3429),limit=Math.min(44,18+sites.length*4);
+  const q=rand(worldMeta.seed+3429),limit=Math.min(54,24+sites.length*4);
   let count=0;
   function add(path,t,d,speed,where,which='outer'){
     const c=traffic[count++];if(!c)return;
@@ -2309,8 +2522,21 @@ function placeTraffic(){
   }
   for(const a of sites){
     // Stagger parallel circuits so every district has moving traffic, not a single convoy.
-    const list=[[2,3,1,10,7],[3,4,1,10,7],[0,6,6,8,9],[0,2,4,9,5],[4,6,1,10,6],[1,3,3,7,4]];
-    for(const [j,[l,r,s,n,num]] of list.entries()){
+    // Rings are authored from the city's own semantic streets, so circuit geometry follows
+    // each city's unique block layout rather than a shared template.
+    const ix=a.ix,rz=a.rz,rows=a.rows;
+    const ringDefs=[
+      [ix.west,ix.main,rz.south,rz.north,9],
+      [ix.main,ix.out,rz.parkS,rz.upper,8],
+      [ix.inner,ix.west,rz.depS,rz.depN,7],
+      [ix.west0,ix.inner,rz.parkway,rz.ware,6],
+      [ix.out,ix.far,rz.south,rz.depN,7],
+      [ix.far,ix.edge,rz.upper,rz.rail,6],
+      [ix.west,ix.out,rz.parkway,rz.rail,5],
+      [ix.inner,ix.main,rz.depN,rows.length-1,5]
+    ];
+    for(const [j,[l,r,s,n,num]] of ringDefs.entries()){
+      if((a.seed+j*7)%9===0)continue;
       const road=trafficRing(a,l,r,s,n),stagger=j===2?.112:j===0?.152:.08+q()*.15;
       for(let k=0;k<num;k++){
         const dir=j===2&&k<3?1:k%2?-1:1,t=(k/num+stagger+q()*.034)*road.len;
@@ -2456,7 +2682,9 @@ function updateTraffic(dt){
   trafficRigBounds();
   if(logic){trafficClock=0;trafficTargets();}
   for(const c of traffic){
-    if(!c.active)continue;c.elapsed+=dt;
+    if(!c.active)continue;
+    if(!Number.isFinite(c.s)||!Number.isFinite(c.x)||!c.road){c.active=false;c.p.visible=false;c.x=c.z=1e8;continue;}
+    c.elapsed+=dt;
     const close=Math.abs(c.x-rig.x)<510&&Math.abs(c.z-rig.z)<510;
     if(!close&&!logic)continue;
     const t=c.elapsed;c.elapsed=0;
@@ -2616,6 +2844,8 @@ function metroDistrict(a,x,z){
   if(x<a.mainX-53||s<-.37||s>.47&&!coreFrontage)return {key:'market',name:f.market};
   return {key:'core',name:f.core};
 }
+const fmtPop=p=>!p?'':p>=1e6?(p/1e6).toFixed(1)+'M POP':Math.round(p/1e3)+'K POP';
+function cityPopulation(name,m,edge=1.7){const seed=citySeed(name),id=metroIdentity(name,m);return Math.round((id.major?260+seed%340:64+seed%180)*edge)*1000;}
 
 const townNoShadow={cast:false,receive:true};
 function townFace(kind,seed,tint,shops,story){
@@ -2888,7 +3118,17 @@ function makeCity(a){
     const x0=c.x+c.h+5.95,x1=d.x-d.h-5.95,z0=r0.z+r0.h+5.95,z1=r1.z-r1.h-5.95,ww=x1-x0,ll=z1-z0;
     if(ww<17||ll<16)continue;
     const xm=(x0+x1)*.5,zm=(z0+z1)*.5,s=sector(xm,zm),zone=metroDistrict(a,xm,zm).key;
-    const broad=zone==='industry'||zone==='logistics',hub=j===5&&i===2;
+    // Blocks beneath the flyover corridor stay as open park ground so the deck clears them.
+    if(a.fly){
+      const fx0=a.fly.x0,fz0=a.fly.z0,fdx=a.fly.x1-fx0,fdz=a.fly.z1-fz0,fl2=fdx*fdx+fdz*fdz;
+      const ft=clamp(((xm-fx0)*fdx+(zm-fz0)*fdz)/fl2,0,1);
+      if(Math.hypot(xm-(fx0+fdx*ft),zm-(fz0+fdz*ft))<a.fly.half+16){
+        tiledGround(s.hi,m.paving,xm,zm,ww+.19,ll+.19,.042);
+        for(const side of [-1,1])streetTree(s.near,xm+side*ww*.33,zm+(a.seed%2?4.4:-4.4),4.2+((a.seed+i+j)%3)*.5);
+        continue;
+      }
+    }
+    const broad=zone==='industry'||zone==='logistics',hub=r0===rows[a.rz.depS]&&c===cols[a.ix.west];
     if(hub){
       const hubX=a.westX+34;
       if(metroFree(a,hubX,0,39,59,3)){
@@ -2921,7 +3161,7 @@ function makeCity(a){
       if(metroFree(a,xm,zm,ww-24,ll-24,1.7))addIndustry(s,xm,zm,ww-27,ll-28,zone,(j+3*i+a.seed)%11);
       continue;
     }
-    if((j*3+i+a.seed)%11===0&&i!==3&&can){addPlaza(s,xm,zm,ww*.86,ll*.84,zone,j+i+a.seed);continue;}
+    if((j*3+i+a.seed)%11===0&&c!==cols[a.ix.main]&&can){addPlaza(s,xm,zm,ww*.86,ll*.84,zone,j+i+a.seed);continue;}
     const nx=ww>91?2:1,nz=ll>143?3:2;
     for(let k=0;k<nx;k++)for(let v=0;v<nz;v++){
       const cellW=ww/nx,cellL=ll/nz,cx=x0+(k+.5)*cellW,cz=z0+(v+.5)*cellL;
@@ -2931,7 +3171,7 @@ function makeCity(a){
       const dice=(a.seed+j*189+i*63+k*26+v*57)%309;
       if(!metroFree(a,x,z,w+3,l+3,2))continue;
       if(zone==='market'&&r()<.56||zone==='residential'&&r()<.24)heritage(s,x,z,w,l,dice);
-      else tower(s,x,z,w,l,zone,dice,i===3);
+      else tower(s,x,z,w,l,zone,dice,c===cols[a.ix.main]);
     }
   }
   // Depot staging makes the loading district recognizable without blocking the tractor lane.
@@ -2945,6 +3185,20 @@ function makeCity(a){
     for(const s of [-1,1])for(const d of [-1,1]){const t=cyl(pk,m.rubber,x+s*1.055,.472,z+long*.27+d*.69,.43,.254,townNoShadow);t.rotation.z=PI*.5;}
     metroCollider(a,x,z,2.55,long+.1,3.72,'Staged freight trailer');
     tiledGround(pk,m.yard,x,z,4.3,long+3.6,.059);
+  }
+  // Curbside parking: baked clones of the traffic fleet line the minor streets, giving the
+  // districts the look of a working city without touching live vehicle budgets.
+  const lotTypes=trafficStyles.map((t,i)=>i).filter(i=>['car','pickup','van'].includes(trafficStyles[i].type));
+  for(let k=0;k<15+a.seed%10;k++){
+    const axisZ=(k+a.seed)%3!==0,side=(k%2?1:-1);
+    const col=cols[1+((k*5+a.seed)%Math.max(1,cols.length-2))],row=rows[1+((k*3+a.seed)%Math.max(1,rows.length-2))];
+    let x,z;
+    if(axisZ){x=col.x+side*(col.h+1.62);z=clamp(rows[a.rz.upper].z+(hash(k*7+a.seed,11)-.5)*a.span*1.12,-a.span+38,a.span-38);}
+    else{z=row.z+side*(row.h+1.62);x=clamp(a.mainX+(hash(k*11+a.seed,17)-.5)*(a.x1-a.x0)*.72,a.x0+34,a.x1-34);}
+    const style=trafficStyles[lotTypes[(k*3+a.seed)%lotTypes.length]],car=style.root.clone();
+    car.position.set(x,.19,z);car.rotation.y=axisZ?(k%2?PI:0):(k%2?PI*.5:-PI*.5);
+    sector(x,z).near.add(car);
+    metroCollider(a,x,z,axisZ?1.05:2.55,axisZ?2.55:1.05,1.85,'Parked car');
   }
   // Continuous sidewalks, marked junctions, streetlights and urban street activity share the grid.
   makeMetroStreets(a,sector,streetTree);
@@ -2964,7 +3218,7 @@ function updateMetroLighting(night){
 }
 // Foot traffic keeps to sidewalks and depot staff areas. Crowd size does not multiply
 // the number of Three.js draw submissions because all pedestrians use one batch.
-const metroPeople=[],metroSignalHeads=[],metroSignalGrid=new Map(),cityPeoplePool=116,signalRange=460;
+const metroPeople=[],metroSignalHeads=[],metroSignalGrid=new Map(),cityPeoplePool=150,signalRange=460;
 let metroHumans=null,metroLamps=null,metroTickAt=-10,metroLightsAt=-1,metroCrowdCount=0;
 const personDummy=new T.Object3D(),signalColors=[0xff434e,0xffb749,0x57ed8c].map(C);
 function metroLights(signal,t){
@@ -3008,7 +3262,7 @@ function makeMetroStreets(a,sector,streetTree){
         const sx=k[coord]+sign*(k.h+2.13),n=(n0+n1)*.5,x=axis==='z'?sx:n,z=axis==='z'?n:sx,s=sector(x,z);
         const sidewalkBar=axis==='z'?box(s.hi,paving,x,.079,z,3.54,.183,l,townNoShadow):box(s.hi,paving,x,.079,z,l,.183,3.54,townNoShadow);
         axis==='z'?box(s.hi,curb,k.x+sign*(k.h+.51),.125,z,.23,.179,l,townNoShadow):box(s.hi,curb,x,.125,k.z+sign*(k.h+.51),l,.179,.23,townNoShadow);
-        if((k.major||axis==='z'&&k===cols[2])&&j%2===0){
+        if((k.major||axis==='z'&&k===cols[a.ix.west])&&j%2===0&&!(a.fly&&Math.abs(n-a.fly.zm)<17)){
           for(let d=0;d<2;d++){
             const loc=mix(n0,n1,d?.72:.25),tx=axis==='z'?sx:loc,tz=axis==='z'?loc:sx;
             if(!w(s,tx,tz,.65))continue;
@@ -3029,7 +3283,7 @@ function makeMetroStreets(a,sector,streetTree){
           for(let h=0;h<count;h++)metroPeople.push({a,x,z,base:axis==='z'?n0+1.72:n0+1.72,hold:sx,span:Math.max(1,l-3.44),axis,phase:r()*l*2,pace:.92+r()*.61,skin:Math.floor(r()*5),coat:Math.floor(r()*9),size:.91+r()*.20,dx:r()*.91-.46,world:world(a,x,z)});
           a.stats.peds+=count;
         }
-        if(axis==='z'&&l>40&&((j+same.indexOf(k)+a.seed)%4===0)){
+        if(axis==='z'&&l>40&&((j+same.indexOf(k)+a.seed)%4===0)&&!(a.fly&&Math.abs(n-a.fly.zm)<15)){
           const zz=n-3.5,trafficSide=sx+sign*.28;
           if(w(s,trafficSide,zz,.55)){
             box(s.near,m.steel,trafficSide,1.62,zz-2.05,.076,2.91,.095,townNoShadow);box(s.near,m.steel,trafficSide,1.62,zz+2.05,.076,2.91,.095,townNoShadow);
@@ -3070,13 +3324,13 @@ function makeMetroStreets(a,sector,streetTree){
     const s=sector(x,z),p0=s.near,h=row.h,v=col.h,parkway=Math.abs(z)>a.span-2;
     for(const d of [-1,1])for(const t of [-1,1]){
       const tx=x+d*(v+5.2),tz=z+t*(h+5.1);
-      if((col===cols[3]||col===cols[4]||col===cols[2])&&!(parkway&&t===Math.sign(z))){
+      if((col===cols[a.ix.main]||col===cols[a.ix.out]||col===cols[a.ix.west])&&!(parkway&&t===Math.sign(z))){
         fixture(sig,tx,tz,d===t?'z':'x',d===t?-t:-d,4.15);
-        if(d===t&&Math.abs(z)<a.span*.88){
+        if(d===t&&Math.abs(z)<a.span*.88&&!(a.fly&&col===cols[a.ix.main]&&Math.abs(z-a.fly.zm)<13)){
           const e=x+d*(v*.45),up=6.22;
           cyl(p0,m.steel,tx,up*.5,tz,.102,up,townNoShadow);beam(p0,m.steel,[tx,up-.1,tz],[e,up-.1,tz],.079);
           signalHead(p0,sig,e,tz,up-.51,'z',t>0?0:PI,true);
-          if(col===cols[3]&&t===-1){const ty=metroSignTexture(a,row.name,'', 'road');decal(p0,ty,mix(tx,e,.43),up-.66,tz-.10,Math.min(5.1,v*.65),.84,PI);}
+          if(col===cols[a.ix.main]&&t===-1){const ty=metroSignTexture(a,row.name,'', 'road');decal(p0,ty,mix(tx,e,.43),up-.66,tz-.10,Math.min(5.1,v*.65),.84,PI);}
         }
       }
     }
@@ -3090,7 +3344,7 @@ function makeMetroStreets(a,sector,streetTree){
       mark(x+sign*(v+3.59),z+sign*h*.485,.208,h*.94);
     }
   }
-  for(const [row,tag] of [[rows[6],id.freight],[rows[8],id.core],[rows[10],id.northIndustry],[rows[2],id.southIndustry]]){
+  for(const [row,tag] of [[rows[a.rz.depN],id.freight],[rows[a.rz.north],id.core],[rows[a.rz.ware],id.northIndustry],[rows[a.rz.south],id.southIndustry]]){
     const x=a.outX-11,z=row.z+row.h+3.2,p0=sector(x,z).near;
     poleSign(p0,x,z,4.9,metroSignTexture(a,tag,row.name,'road'),PI,5.67,1.22);
   }
@@ -4335,7 +4589,7 @@ function hud(now){
     $('headingArrow').style.transform=`rotate(${-gps.relative/DEG-45}deg)`;
     const q=withinDepot(rig.x,rig.z),town=inTown(rig.x,rig.z),nr=nearest(rig.x,rig.z,gpsRoad,true),showTown=town||q;
     $('region').textContent=showTown?.city||worldMeta.region.toUpperCase();
-    $('regionMeta').textContent=(showTown?`${nearestDistrict(showTown,rig.x,rig.z).name} / ${metroStreet(showTown,rig.x,rig.z)}`:`${routeLabel()} / ${nr.distance<mainHalf(nr.s)+3?(openDeck(nr.s)?'Elevated crossing':'Freight corridor'):'Regional roads'}`).toUpperCase();
+    $('regionMeta').textContent=(showTown?`${nearestDistrict(showTown,rig.x,rig.z).name} / ${metroStreet(showTown,rig.x,rig.z)} / ${fmtPop(showTown.pop)}`:`${routeLabel()} / ${nr.distance<mainHalf(nr.s)+3?(openDeck(nr.s)?'Elevated crossing':'Freight corridor'):'Regional roads'}`).toUpperCase();
     const d=dayMode===2?readLocalTime():16*60+38+Math.min(110,Math.floor(clockSeconds*.23))+(dayMode===1?-192:0),h=Math.floor(d/60)%24;
     $('clock').textContent=String(h%12||12).padStart(2,'0')+':'+String(d%60).padStart(2,'0')+(h>=12?' PM':' AM');$('clockNote').textContent=dayMode===2?'LOCAL TIME':'SIM TIME';
     let prompt=crash.disabled?'Press R for roadside recovery':parkStatus;if(!prompt&&train?.warning&&nr.distance<mainHalf(nr.s)+2&&progressGap(nr.s,crossing.s)<68)prompt='Railway crossing · stop behind the line';if(!prompt&&rig.parking&&Math.abs(rig.speed)<.45)prompt='Parking brake set · P to release';
@@ -4779,7 +5033,7 @@ function atlasEnableDetail(m){
   $('atlasLength').textContent=`~${(m.length/(miles?1609.344:1000)).toFixed(1)} ${miles?'mi':'km'} · ${m.cities.length} stops`;
   $('atlasTraffic').textContent=`${difficulty[m.rank]} · ${m.left?'Drive left':'Drive right'}`;
   const meters=n=>`${(n/(miles?1609.344:1000)).toFixed(1)} ${miles?'mi':'km'}`;
-  $('atlasCoverage').textContent=`~${meters(m.firstMetro)} from the loading bay to the first highway merge. ${m.span||'Cross downtown, industrial districts and working freight terminals.'}`;
+  $('atlasCoverage').textContent=`Metro population ~${(cityPopulation(m.from,m)/1e6>=1?(cityPopulation(m.from,m)/1e6).toFixed(1)+' million':Math.round(cityPopulation(m.from,m)/1e3)+',000')}. ~${meters(m.firstMetro)} from the loading bay to the first highway merge. ${m.span||'Cross downtown, industrial districts and working freight terminals.'}`;
   $('atlasRouteMix').textContent=`~${meters(m.metroDistance)} metro driving · ${m.highway} corridor`;
   const same=job?.atlas===m,switching=!!job&&!same,eligible=canHaul(activeTruck,m),allowed=same||eligible;
   const btn=$('atlasLaunch'),fit=$('atlasFit');fit.classList.toggle('locked',!eligible);btn.disabled=!allowed;$('atlasWarning').hidden=!(switching&&allowed)&&!(job&&atlasConfirm&&atlasMode==='explore');
